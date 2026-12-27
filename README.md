@@ -1,63 +1,85 @@
 # previsao_bcb
 
-Servidor MCP que expõe séries temporais do Banco Central (SGS) como ferramenta para o Claude.
+Servidor [MCP](https://modelcontextprotocol.io) que dá a um assistente de IA acesso a séries do Banco Central (SGS), a projeções estatísticas com backtest e à comparação com o Boletim Focus. Não tem relação com o Banco Central: só consome as APIs públicas dele.
 
-## Como rodar
+## Requisitos
 
-```bash
-cd ~/projetos_claude/mcp_bcb_sgs
-uv run python src/server.py   # sobe o servidor via stdio
-uv run pytest                  # testes (o de integração precisa de internet)
-```
+- [uv](https://docs.astral.sh/uv/), que instala o Python 3.12+ e as dependências sozinho.
+- Acesso à internet para as APIs do BCB (`api.bcb.gov.br` e `olinda.bcb.gov.br`). Nenhuma chave é necessária.
 
-Registrar no Claude Code (rodar uma vez):
+## Instalação
 
 ```bash
-claude mcp add previsao-bcb -- uv --directory /caminho/para/mcp_bcb_sgs run python src/server.py
+git clone https://github.com/mellynaw/previsao-bcb.git
+cd previsao-bcb
+uv sync
+uv run pytest        # 30 testes; o de integração precisa de internet
 ```
 
-## Testes manuais
+## Uso com Claude Code
 
-Perguntas para testar numa conversa real: `docs/perguntas_de_teste.md`.
+Registre o servidor uma vez, trocando o caminho pela pasta onde você clonou o projeto:
 
-## Ferramenta
+```bash
+claude mcp add previsao-bcb -- uv --directory /caminho/para/previsao-bcb run python src/server.py
+```
 
-- `consultar_serie(codigo, ultimos=10)`: devolve os últimos valores da série.
-  - `11`: Selic diária (% ao dia)
-  - `433`: IPCA mensal (%)
-  - `1`: dólar americano venda (R$)
+Abra uma sessão nova do Claude Code e faça perguntas em linguagem natural, por exemplo "qual foi a média do dólar em outubro de 2026?". Perguntas de teste estão em `docs/perguntas_de_teste.md`.
 
-## Estado atual
+## Uso com outro cliente MCP
 
-- Pronto e testado (30 testes, passando):
-  - `consultar_serie`: últimos valores de uma série (acima de 10, busca por período, porque o BCB responde 400 para séries diárias com `ultimos` alto), ou um período com `data_inicial` e `data_final` (AAAA-MM-DD). Períodos longos são divididos em janelas de 3600 dias automaticamente.
-  - `prever_serie` recusa Selic (11 e 432): não há projeção estatística para ela. Projeção de 1 a 12 meses com ARIMA escolhido por AIC (grade pequena), intervalo de 80% e backtest contra repetir o último valor. Cada previsão é gravada em `saidas/previsoes.csv`.
-  - `listar_series`: séries conhecidas, com nome e unidade. Respostas de `resumir_serie` e `prever_serie` também trazem nome e unidade.
-  - Erros: código inexistente vira mensagem clara (a API do BCB não responde para esses casos), com uma nova tentativa em falhas passageiras.
-  - `backtest_contra_focus`: erro do modelo e do Focus nos mesmos meses passados (IPCA e dólar). Resultado IPCA: modelo 0,25 p.p., Focus 0,23 p.p., em 72 pares.
-  - Cache do dia no processo: `prever_serie`, `comparar_focus` e `backtest_contra_focus` não refazem o cálculo na mesma sessão.
-  - `consultar_serie` aceita `agregacao="mensal"` (último valor do mês) para reduzir o volume.
-  - `expectativa_selic`: Selic esperada pelo Focus por reunião do Copom, com a meta atual (SGS 432) e a data em que ela entrou em vigor. Sem modelo e sem mês atribuído às reuniões.
-  - `listar_previsoes`: resumo do registro de previsões gravadas (quantas, de quais séries, de quando, quantas avaliadas).
-  - `resumir_serie`: média, mínimo e máximo com datas, primeiro e último valor de um período. Use quando a média esconde a variação.
-  - `comparar_focus`: confronta a previsão com a mediana do Boletim Focus para IPCA (433) e câmbio (1), com a data da pesquisa de cada mês. Não grava no registro.
-  - `avaliar_previsoes`: preenche o valor real dos meses já publicados e mostra erro médio e cobertura do intervalo de 80% por série.
-- Exemplo real: IPCA (433) com modelo ARIMA(2,0,2); no backtest bateu o ingênuo. Dólar (1) escolheu passeio aleatório, e o backtest empatou com o ingênuo, como esperado.
-- Decisões:
-  - Python com `mcp<2` (v1, FastMCP). A v2 do SDK renomeou a API.
-  - Séries diárias viram o último valor de cada mês. O mês em andamento fica fora, porque é parcial.
-  - Histórico fixo de 60 meses, mínimo de 48.
-  - O modelo não aprende com os erros. Ele só é refeito com os dados mais recentes a cada chamada. A avaliação é o insumo para decidir ajustes futuros, e com dados mensais leva anos para virar amostra confiável.
-  - Valores de `consultar_serie` vêm como texto, sem conversão.
-  - Armadilha: `awk` com locale pt_BR lê `5.2079` como `5` e erra a média. Use `LC_ALL=C awk` ou a ferramenta `resumir_serie`.
-- Pendências:
-  - Focus mensal: só IPCA e câmbio. A Selic tem expectativa por reunião (ferramenta `expectativa_selic`).
-  - `baseCalculo`: passei de `0` para `1`. O FAQ 13 do BCB diz que as estatísticas só usam expectativas dos últimos 30 dias (item 8). O campo não é nomeado no FAQ, então a correspondência é inferência [Provável]. Para voltar, troque `BASE_CALCULO` em `src/focus.py`. No IPCA de dez/2026, a mediana muda de 0,70 para 0,72.
-  - Selic no Focus: só reuniões com pesquisa nos últimos 35 dias. Sem calendário do Copom.
-  - Sazonalidade testada: um termo sazonal AR(12) no ARIMA não mudou o backtest do IPCA (0,2468 com e sem). Com 60 meses há só 5 ciclos anuais, então o teste é fraco.
-  - Nomes e unidades conferidos: 432 e 11 pelo cadastro do BCB; 1 e 433 pelos valores; 189 pelo nome, unidade inferida.
-  - Testar a previsão e a avaliação numa conversa real com o Claude. A primeira avaliação com dados só aparece quando os meses previstos forem publicados.
-  - Cache entre sessões (hoje o cache some quando a sessão fecha). Previsão leva cerca de 2 s na primeira chamada.
-  - Sem `git init` ainda.
+Qualquer cliente que aceite servidores MCP por stdio pode usar a mesma configuração. Exemplo de formato `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "previsao-bcb": {
+      "command": "uv",
+      "args": ["--directory", "/caminho/para/previsao-bcb", "run", "python", "src/server.py"]
+    }
+  }
+}
+```
+
+## Ferramentas
+
+| Ferramenta | O que faz |
+|---|---|
+| `listar_series` | Séries conhecidas, com nome e unidade. Outros códigos do SGS também funcionam. |
+| `consultar_serie` | Últimos valores (`ultimos`, de 1 a 100) ou um período (`data_inicial`, `data_final`, AAAA-MM-DD). Com `agregacao="mensal"`, devolve o último valor de cada mês. |
+| `resumir_serie` | Média, mínimo e máximo com datas, primeiro e último valor de um período. |
+| `prever_serie` | Projeção mensal de 1 a 12 meses, com ARIMA escolhido por AIC, intervalo de 80% e backtest contra repetir o último valor. Grava a previsão no registro. Recusa a Selic. |
+| `comparar_focus` | Compara a projeção com a mediana do Boletim Focus para IPCA (433) e câmbio (1). |
+| `backtest_contra_focus` | Mede o erro do modelo e o do Focus nos mesmos meses passados (IPCA e câmbio). Lento. |
+| `expectativa_selic` | Selic esperada pelo Focus por reunião do Copom, com a meta atual e a data em que entrou em vigor. |
+| `listar_previsoes` | Resumo do registro de previsões gravadas. |
+| `avaliar_previsoes` | Compara previsões gravadas com os valores já publicados: erro médio e cobertura do intervalo de 80%. |
+
+Códigos úteis: `11` Selic diária (% ao dia), `432` meta Selic (% ao ano), `433` IPCA mensal (% ao mês), `1` dólar venda (R$ por US$).
+
+## Limitações
+
+- **Projeção estatística só olha a própria série.** Não considera política monetária, câmbio, preços administrados nem choques. No teste com o IPCA, o erro médio do modelo ficou perto do erro do Boletim Focus e acima dele, numa amostra pequena. Não use a projeção sozinha para decidir.
+- **Selic sem projeção mensal.** A taxa muda por decisão do Copom, e o projeto não tem o calendário das reuniões. Para a Selic, use `expectativa_selic`.
+- **Dependência das APIs do BCB.** Quando o BCB está instável, as ferramentas devolvem erro. Para códigos inexistentes, a API não responde, e a mensagem do servidor orienta a conferir o código.
+- **Cache só durante a sessão.** Cada sessão do cliente sobe um servidor novo, então o cache some ao fechar.
+- **Metadados parciais.** Nome e unidade estão conferidos para 1, 11, 432 e 433. Para o IGP-M (189), a unidade foi inferida dos valores.
+- **Focus mensal só para IPCA e câmbio.** A mediana por reunião da Selic é outra consulta, sem calendário.
+- **Interpretação do `baseCalculo` é inferência.** O código usa `1` (expectativas dos últimos 30 dias), com base no FAQ do BCB. Para o painel completo, troque `BASE_CALCULO` em `src/focus.py`.
+
+## Estrutura
+
+```
+src/server.py     ferramentas MCP
+src/bcb.py        acesso à API do BCB, erros e nova tentativa, nomes das séries
+src/previsao.py   ARIMA, backtest, registro e avaliação das previsões
+src/focus.py      Boletim Focus: mensal, Selic por reunião e backtest contra o Focus
+tests/            testes automatizados
+docs/             perguntas para teste manual
+```
+
+## Licença
+
+MIT. Veja `LICENSE`.
 
 Última atualização: 2026-12-27
